@@ -1,0 +1,10 @@
+# Environment files (keep the example tracked)
+.env
+.env.*
+!.env.example
+
+# Local tooling
+node_modules/
+.vercel
+.firebase/
+.DS_Store
