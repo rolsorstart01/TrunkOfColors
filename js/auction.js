@@ -1,23 +1,30 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-import { getFirestore, collection, query, where, onSnapshot, doc, updateDoc, getDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+import { db, auth, escapeHtml, safeImageUrl } from "./firebase-init.js";
+import {
+    collection, query, where, onSnapshot, doc, getDoc, writeBatch, addDoc, serverTimestamp
+} from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+import { signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 
-// 1. Firebase Configuration
-const firebaseConfig = {
-    apiKey: "AIzaSyBq1HMa_3JcLp2sAJgmSTrTKORyDzoSjvU",
-    authDomain: "trunkofcolors-f4864.firebaseapp.com",
-    projectId: "trunkofcolors-f4864",
-    storageBucket: "trunkofcolors-f4864.firebasestorage.app",
-    messagingSenderId: "1082694729533",
-    appId: "1:1082694729533:web:ace956cb5b24656e338f54",
-    measurementId: "G-1V0C8RNCD6"
-};
+// Razorpay publishable key id (safe to be public). Replace with the live key id.
+const RAZORPAY_KEY_ID = "rzp_test_YOUR_ACTUAL_KEY";
 
-const app = initializeApp(firebaseConfig);
-const db = getFirestore(app);
 const artGrid = document.getElementById('art-grid');
 
 // Tracker to manage intervals
 const activeTimers = {};
+
+// Bidders get a lightweight anonymous Firebase session so firestore.rules
+// can tie each bid to a signed-in user.
+let authReady = new Promise((resolve) => {
+    const stop = onAuthStateChanged(auth, (user) => {
+        if (user) { stop(); resolve(user); }
+    });
+});
+
+async function ensureSignedIn() {
+    if (auth.currentUser) return auth.currentUser;
+    await signInAnonymously(auth);
+    return authReady;
+}
 
 // 2. Timer Logic
 function runTimer(id, endTime) {
@@ -40,7 +47,7 @@ function runTimer(id, endTime) {
         const seconds = Math.floor((distance % (1000 * 60)) / 1000);
 
         if (timerDisplay) {
-            timerDisplay.innerHTML = `${hours}h ${minutes}m ${seconds}s left`;
+            timerDisplay.textContent = `${hours}h ${minutes}m ${seconds}s left`;
         }
     };
 
@@ -78,27 +85,34 @@ function renderCard(id, item) {
     const card = document.createElement('div');
     card.className = 'art-card';
 
-    const buyNowBtn = item.buyPrice
-        ? `<button class="buy-btn" data-id="${id}" data-price="${item.buyPrice}" data-title="${item.title}">Instant Buy: ₹${item.buyPrice}</button>`
+    const safeId = escapeHtml(id);
+    const title = escapeHtml(item.title);
+    const image = escapeHtml(safeImageUrl(item.image));
+    const currentBid = Number.isInteger(item.currentBid) ? item.currentBid : 0;
+    const buyPrice = Number.isInteger(item.buyPrice) ? item.buyPrice : null;
+
+    const buyNowBtn = buyPrice
+        ? `<button class="buy-btn" data-id="${safeId}" data-price="${buyPrice}" data-title="${title}">Instant Buy: ₹${buyPrice}</button>`
         : `<p class="auction-only">Auction Only</p>`;
 
     card.innerHTML = `
-        <div class="img-container" onclick="openFullImage('${item.image}')">
-            <img src="${item.image}" alt="${item.title}">
-            <div class="timer-overlay" id="timer-${id}">Loading...</div>
+        <div class="img-container" data-full="${image}">
+            <img src="${image}" alt="${title}">
+            <div class="timer-overlay" id="timer-${safeId}">Loading...</div>
         </div>
         <div class="art-info">
-            <h3 class="courier-prime-bold">${item.title}</h3>
+            <h3 class="courier-prime-bold">${title}</h3>
             <div class="bid-status">
-                <p>Current Bid: <span class="current-price" id="price-${id}">₹${item.currentBid}</span></p>
-                <small>By: ${item.topBidder || 'Initial Price'}</small>
+                <p>Current Bid: <span class="current-price" id="price-${safeId}">₹${currentBid}</span></p>
+                <small>By: ${escapeHtml(item.topBidder || 'Initial Price')}</small>
             </div>
             <div class="bid-inputs">
-                <input type="text" id="name-${id}" placeholder="Your Name" class="bid-input">
-                <input type="text" id="phone-${id}" placeholder="Phone" class="bid-input">
-                <input type="number" id="amt-${id}" placeholder="Min. ₹${item.currentBid + 1}" class="bid-input">
-                <button class="bid-btn" data-id="${id}" data-current="${item.currentBid}">Place Bid</button>
+                <input type="text" id="name-${safeId}" placeholder="Your Name" class="bid-input" maxlength="60" autocomplete="name">
+                <input type="tel" id="phone-${safeId}" placeholder="Phone" class="bid-input" maxlength="20" autocomplete="tel">
+                <input type="number" id="amt-${safeId}" placeholder="Min. ₹${currentBid + 1}" class="bid-input" min="${currentBid + 1}" step="1">
+                <button class="bid-btn" data-id="${safeId}" data-current="${currentBid}">Place Bid</button>
             </div>
+            <p class="bid-note"><small>Your name is shown publicly as the top bidder. Your phone number is visible only to the studio. See our <a href="privacy.html">Privacy Policy</a> and <a href="terms.html#auctions">Auction Terms</a>.</small></p>
             <hr>
             ${buyNowBtn}
         </div>
@@ -107,69 +121,91 @@ function renderCard(id, item) {
     runTimer(id, item.endTime);
 }
 
+const PHONE_PATTERN = /^[+0-9 -]{7,20}$/;
+
 // 5. Global Click Handlers
 document.addEventListener('click', async (e) => {
+
+    // LIGHTBOX
+    const imgBox = e.target.closest('.img-container[data-full]');
+    if (imgBox) {
+        const src = imgBox.getAttribute('data-full');
+        if (src) window.openFullImage(src);
+        return;
+    }
 
     // BIDDING LOGIC
     if (e.target.classList.contains('bid-btn')) {
         const id = e.target.getAttribute('data-id');
-        const currentBid = parseInt(e.target.getAttribute('data-current'));
-        const name = document.getElementById(`name-${id}`).value;
-        const phone = document.getElementById(`phone-${id}`).value;
-        const amount = parseInt(document.getElementById(`amt-${id}`).value);
+        const currentBid = parseInt(e.target.getAttribute('data-current'), 10);
+        const name = document.getElementById(`name-${id}`).value.trim();
+        const phone = document.getElementById(`phone-${id}`).value.trim();
+        const amount = parseInt(document.getElementById(`amt-${id}`).value, 10);
 
-        if (!name || !phone || isNaN(amount) || amount <= currentBid) {
-            alert("Please fill all fields and bid higher than ₹" + currentBid);
+        if (!name || name.length > 60 || !PHONE_PATTERN.test(phone) || !Number.isInteger(amount) || amount <= currentBid) {
+            alert("Please enter your name, a valid phone number, and a whole-number bid higher than ₹" + currentBid);
             return;
         }
 
         try {
-            const docRef = doc(db, "artworks", id);
-            const docSnap = await getDoc(docRef);
-            const currentData = docSnap.data();
+            const user = await ensureSignedIn();
+            const artRef = doc(db, "artworks", id);
+            const bidRef = doc(db, "artworks", id, "bids", `${user.uid}_${amount}`);
 
-            // We must include adminKey to pass the Security Rule: 
-            // request.resource.data.adminKey == resource.data.adminKey
-            await updateDoc(docRef, {
+            // The public listing shows only the name; the phone number is
+            // stored in a sub-collection that only the studio can read.
+            const batch = writeBatch(db);
+            batch.update(artRef, {
                 currentBid: amount,
                 topBidder: name,
-                bidderPhone: phone,
-                adminKey: currentData.adminKey
+                topBidderUid: user.uid,
+                lastBidAt: serverTimestamp()
             });
+            batch.set(bidRef, {
+                uid: user.uid,
+                name: name,
+                phone: phone,
+                amount: amount,
+                createdAt: serverTimestamp()
+            });
+            await batch.commit();
             alert("Bid Placed successfully!");
         } catch (err) {
             console.error(err);
-            alert("Error: Bid rejected. The auction may have ended.");
+            alert("Error: Bid rejected. Someone may have bid higher, or the auction may have ended.");
         }
     }
 
     // RAZORPAY LOGIC
     if (e.target.classList.contains('buy-btn')) {
         const id = e.target.getAttribute('data-id');
-        const price = e.target.getAttribute('data-price');
+        const price = parseInt(e.target.getAttribute('data-price'), 10);
         const title = e.target.getAttribute('data-title');
 
         const options = {
-            "key": "rzp_test_YOUR_ACTUAL_KEY", // Replace with your key
+            "key": RAZORPAY_KEY_ID,
             "amount": price * 100,
             "currency": "INR",
             "name": "Trunk Of Colors",
             "description": `Purchase: ${title}`,
             "handler": async function (response) {
+                // A payment id from the browser is not proof of payment. Record
+                // it for the studio to verify in Razorpay before the artwork is
+                // marked as sold.
                 try {
-                    const docRef = doc(db, "artworks", id);
-                    const docSnap = await getDoc(docRef);
-                    const currentData = docSnap.data();
-
-                    await updateDoc(docRef, {
-                        status: "sold",
-                        paymentId: response.razorpay_payment_id,
-                        adminKey: currentData.adminKey // Required to satisfy rules
+                    const user = await ensureSignedIn();
+                    await addDoc(collection(db, "purchases"), {
+                        artworkId: id,
+                        paymentId: String(response.razorpay_payment_id || ""),
+                        amount: price,
+                        uid: user.uid,
+                        status: "pending_verification",
+                        createdAt: serverTimestamp()
                     });
-                    alert("Payment Successful! Item marked as SOLD.");
+                    alert("Payment received! We'll confirm your purchase once it is verified.");
                 } catch (err) {
-                    console.error("Status update failed:", err);
-                    alert("Payment successful, but database update failed. Contact Admin.");
+                    console.error("Purchase record failed:", err);
+                    alert("Payment completed, but we couldn't record it. Please contact us with your payment ID.");
                 }
             },
             "theme": { "color": "#2d5a27" }
@@ -178,16 +214,6 @@ document.addEventListener('click', async (e) => {
         rzp.open();
     }
 });
-
-// 6. Lightbox
-window.openFullImage = (src) => {
-    const modal = document.getElementById("imgModal");
-    const fullImg = document.getElementById("fullImg");
-    if (modal && fullImg) {
-        modal.style.display = "flex";
-        fullImg.src = src;
-    }
-};
 
 startApp();
 // --- 6. Lightbox & Modal Controls ---
