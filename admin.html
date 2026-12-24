@@ -4,6 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
     <title>TOC Admin | Manage Art</title>
     <link rel="stylesheet" href="css/style.css">
     <link rel="stylesheet" href="css/admin.css">
@@ -15,12 +16,17 @@
 
         <section class="admin-card" id="admin-gate">
             <h3>Admin Login</h3>
-            <p class="admin-help-text">Enter passcode to unlock management tools.</p>
-            <input type="password" id="admin-pass" placeholder="Enter Secret Password">
-            <button onclick="checkPass()" class="save-btn">Enter Dashboard</button>
+            <p class="admin-help-text">Sign in with your admin account to unlock management tools.</p>
+            <form id="admin-login-form">
+                <input type="email" id="admin-email" placeholder="Admin email" autocomplete="username" required>
+                <input type="password" id="admin-pass" placeholder="Password" autocomplete="current-password" required>
+                <button type="submit" class="save-btn">Sign In</button>
+            </form>
+            <div id="admin-gate-status" class="status-msg" role="status"></div>
         </section>
 
         <div id="admin-content" style="display: none;">
+            <button type="button" id="admin-logout" class="export-btn">Sign Out</button>
 
             <section class="admin-card">
                 <h3>Upload New Listing</h3>
@@ -44,7 +50,7 @@
             <section class="admin-card">
                 <div class="header-flex">
                     <h3>Live Inventory</h3>
-                    <button onclick="exportToCSV()" class="export-btn">📥 Export to CSV</button>
+                    <button type="button" id="export-btn" class="export-btn">📥 Export to CSV</button>
                 </div>
 
                 <div class="table-responsive">
