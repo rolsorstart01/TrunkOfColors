@@ -1,0 +1,97 @@
+rules_version = '2';
+
+// Firestore security rules for Trunk Of Colors.
+// Deploy with: firebase deploy --only firestore:rules
+//
+// Admins: either give the admin account a custom claim `admin: true`
+// (recommended, set with the Firebase Admin SDK), or put its Firebase Auth
+// uid in ADMIN_UIDS below.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn() && (
+        request.auth.token.admin == true ||
+        request.auth.uid in ['REPLACE_WITH_ADMIN_UID']
+      );
+    }
+
+    function validName(v) {
+      return v is string && v.size() > 0 && v.size() <= 60;
+    }
+
+    function bidPath(artId, uid, amount) {
+      return /databases/$(database)/documents/artworks/$(artId)/bids/$(uid + '_' + string(amount));
+    }
+
+    // Public listings. Anyone can read; only admins create, edit or delete.
+    // Signed-in visitors may only raise the bid, and only together with a
+    // matching private bid record (see /bids below).
+    match /artworks/{artId} {
+      allow read: if true;
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || isValidBid(artId);
+
+      function isValidBid(artId) {
+        let before = resource.data;
+        let after = request.resource.data;
+        return signedIn()
+          && before.status == 'active'
+          && request.time.toMillis() < before.endTime
+          && after.diff(before).affectedKeys().hasOnly(['currentBid', 'topBidder', 'topBidderUid', 'lastBidAt'])
+          && after.currentBid is int
+          && after.currentBid > before.currentBid
+          && after.currentBid <= before.currentBid + 10000000
+          && after.topBidderUid == request.auth.uid
+          && validName(after.topBidder)
+          && after.lastBidAt == request.time
+          && existsAfter(bidPath(artId, request.auth.uid, after.currentBid));
+      }
+
+      // Private bid records (name, phone, amount). Only admins can read them.
+      match /bids/{bidId} {
+        allow read, update, delete: if isAdmin();
+        allow create: if isAdmin() || (
+          signedIn()
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'phone', 'amount', 'createdAt'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.amount is int
+          && bidId == request.auth.uid + '_' + string(request.resource.data.amount)
+          && validName(request.resource.data.name)
+          && request.resource.data.phone is string
+          && request.resource.data.phone.matches('^[+0-9 -]{7,20}$')
+          && request.resource.data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/artworks/$(artId)).data.currentBid == request.resource.data.amount
+          && getAfter(/databases/$(database)/documents/artworks/$(artId)).data.topBidderUid == request.auth.uid
+        );
+      }
+    }
+
+    // Payments reported by the browser after Razorpay checkout. These are
+    // NOT proof of payment: an admin must verify each one in the Razorpay
+    // dashboard (or a server-side signature check) before marking a sale.
+    match /purchases/{purchaseId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['artworkId', 'paymentId', 'amount', 'uid', 'status', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.artworkId is string
+        && exists(/databases/$(database)/documents/artworks/$(request.resource.data.artworkId))
+        && request.resource.data.paymentId is string
+        && request.resource.data.paymentId.matches('^pay_[A-Za-z0-9]{6,40}$')
+        && request.resource.data.amount is int
+        && request.resource.data.status == 'pending_verification'
+        && request.resource.data.createdAt == request.time;
+    }
+
+    // Everything else (including any old passcode documents) is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
